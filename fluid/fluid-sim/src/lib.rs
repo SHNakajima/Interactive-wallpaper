@@ -87,14 +87,14 @@ impl FluidSimulation {
         diffuse(0, &mut self.s_prev, &self.s, DIFFUSION, self.dt, n);
         advect(0, &mut self.s, &self.s_prev, &self.vx, &self.vy, self.dt, n);
 
-        // 引数 time を渡して描画
         self.render_buffer(time);
 
-        // 減衰処理
+        // ★修正点1: 減衰を少し強める (0.98 -> 0.96)
+        // これで古いインクが早く消え、残像が残りづらくなります
         for i in 0..self.s.len() {
-            self.s[i] *= 0.98;
-            self.vx[i] *= 0.98;
-            self.vy[i] *= 0.98;
+            self.s[i] *= 0.96;
+            self.vx[i] *= 0.96;
+            self.vy[i] *= 0.96;
         }
     }
 
@@ -107,8 +107,8 @@ impl FluidSimulation {
         for i in 0..(self.size * self.size) {
             let density = self.s[i];
 
-            // 閾値：薄すぎるゴミは描画しない
-            if density < 0.1 {
+            // 閾値
+            if density < 0.05 {
                 let idx = i * 4;
                 self.buffer[idx] = 0;
                 self.buffer[idx + 1] = 0;
@@ -117,16 +117,20 @@ impl FluidSimulation {
                 continue;
             }
 
-            // 色相(Hue): 「密度」＋「時間」で色を回す
-            let hue = ((time * 0.2) + (density * 0.005)) % 1.0;
+            // ★修正点2: 色の計算
+            // time * 0.1 でゆっくり変化、density * 0.01 で濃淡のグラデーション
+            let hue = ((time * 0.1) + (density * 0.02)) % 1.0;
 
-            // 明度(V): densityに応じて明るくするが、最大でも0.5（暗め）に抑える
-            let val = (density * 0.01).min(0.5);
+            // 彩度(S): 0.8 (鮮やかに)
+            // 明度(V): density に応じて明るくするが、上限を設けないと白飛びする
+            // 前回の 0.5 制限を撤廃し、自然なカーブ(tanh)で明るくします
+            let val = (density * 0.05).tanh();
 
-            let (r, g, b) = hsv_to_rgb(hue, 0.6, val);
+            let (r, g, b) = hsv_to_rgb(hue, 0.8, val);
 
-            // Alpha: 極限まで薄くする（加算合成用）
-            let alpha = (density * 2.0).min(30.0) as u8;
+            // ★修正点3: Alpha（透明度）を復活させる
+            // 前回は 30 でしたが、150 くらいまで許容します。これで色がはっきり出ます。
+            let alpha = (density * 10.0).min(150.0) as u8;
 
             let idx = i * 4;
             self.buffer[idx] = r;
@@ -135,7 +139,6 @@ impl FluidSimulation {
             self.buffer[idx + 3] = alpha;
         }
     }
-
     fn ix(&self, x: usize, y: usize) -> usize {
         let x = x.clamp(0, self.size - 1);
         let y = y.clamp(0, self.size - 1);

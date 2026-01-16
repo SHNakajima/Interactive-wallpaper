@@ -4,8 +4,9 @@ import wasmUrl from "fluid-sim/fluid_sim_bg.wasm?url";
 async function run() {
   const wasm = await init(wasmUrl);
 
-  // シミュレーション解像度
-  const SIM_SIZE = 128;
+  // ★修正1: 解像度を大幅アップ (128 -> 256)
+  // これでカクカク感が物理的に減ります
+  const SIM_SIZE = 256;
   const sim = FluidSimulation.new(SIM_SIZE);
 
   const canvas = document.getElementById("canvas");
@@ -13,9 +14,10 @@ async function run() {
   canvas.height = window.innerHeight;
 
   const ctx = canvas.getContext("2d");
+  // 滑らか補間を有効化
   ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
 
-  // オフスクリーンCanvas
   const bufferCanvas = document.createElement("canvas");
   bufferCanvas.width = SIM_SIZE;
   bufferCanvas.height = SIM_SIZE;
@@ -23,38 +25,48 @@ async function run() {
   const bufferImageData = bufferCtx.createImageData(SIM_SIZE, SIM_SIZE);
 
   // --- マウス操作 ---
+  const getPos = (e) => (e.touches ? e.touches[0] : e);
   let isMouseDown = false;
   let lastX = 0;
   let lastY = 0;
 
-  canvas.addEventListener("mousedown", (e) => {
+  const start = (e) => {
     isMouseDown = true;
-    lastX = e.clientX;
-    lastY = e.clientY;
-  });
-  canvas.addEventListener("mouseup", () => (isMouseDown = false));
-
-  canvas.addEventListener("mousemove", (e) => {
+    const pos = getPos(e);
+    lastX = pos.clientX;
+    lastY = pos.clientY;
+  };
+  const end = () => {
+    isMouseDown = false;
+  };
+  const move = (e) => {
+    const pos = getPos(e);
     const rect = canvas.getBoundingClientRect();
-    const x = Math.floor(((e.clientX - rect.left) / canvas.width) * SIM_SIZE);
-    const y = Math.floor(((e.clientY - rect.top) / canvas.height) * SIM_SIZE);
+    // 座標計算の精度確保
+    const x = Math.floor(((pos.clientX - rect.left) / canvas.width) * SIM_SIZE);
+    const y = Math.floor(((pos.clientY - rect.top) / canvas.height) * SIM_SIZE);
 
-    const velocityX = (e.clientX - lastX) * 1.5;
-    const velocityY = (e.clientY - lastY) * 1.5;
+    const velocityX = (pos.clientX - lastX) * 2.5;
+    const velocityY = (pos.clientY - lastY) * 2.5;
 
-    // インクと風を追加
-    sim.add_density(x, y, 200.0);
+    // 解像度が上がったので、投入するインク量も増やさないと薄くなります
+    sim.add_density(x, y, 500.0);
     sim.add_velocity(x, y, velocityX, velocityY);
 
-    lastX = e.clientX;
-    lastY = e.clientY;
-  });
+    lastX = pos.clientX;
+    lastY = pos.clientY;
+  };
 
-  // ★修正箇所: ここで startTime を定義します！
+  canvas.addEventListener("mousedown", start);
+  canvas.addEventListener("touchstart", start);
+  canvas.addEventListener("mouseup", end);
+  canvas.addEventListener("touchend", end);
+  canvas.addEventListener("mousemove", move);
+  canvas.addEventListener("touchmove", move);
+
   let startTime = Date.now();
 
   function render() {
-    // Rustに時間を渡す
     const time = (Date.now() - startTime) / 1000;
     sim.update(time);
 
@@ -70,28 +82,31 @@ async function run() {
 
     // --- 描画パイプライン ---
 
-    // 1. 残像処理 (長く残るように0.02)
+    // ★修正2: 残像を強力に消す
+    // Alphaを 0.1 -> 0.2 に上げます。これで「画面焼け」を防ぎます。
     ctx.globalCompositeOperation = "source-over";
-    ctx.fillStyle = "rgba(0, 0, 0, 0.02)";
+    ctx.fillStyle = "rgba(0, 0, 0, 0.2)";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    // 2. 加算合成 + ぼかし
-    ctx.globalCompositeOperation = "lighter";
-    ctx.filter = "blur(20px)"; // ふわっとさせる
+    // ★修正3: 描画モードとぼかしの最適化
+    ctx.globalCompositeOperation = "lighter"; // 加算合成で光らせる
 
-    const scale = 1.1;
+    // 256x256あれば、ぼかしは 10px 程度で十分綺麗になります
+    // ぼかしすぎると色が薄くなるので注意
+    ctx.filter = "blur(12px)";
+
     const w = canvas.width;
     const h = canvas.height;
-    const offsetX = (w - w * scale) / 2;
-    const offsetY = (h - h * scale) / 2;
 
     // メイン描画
+    // バッファを画面いっぱいに引き伸ばして描画
     ctx.drawImage(bufferCanvas, 0, 0, w, h);
 
-    // 3. RGBずらし風の重ねがけ
-    ctx.filter = "blur(40px)";
-    ctx.globalAlpha = 0.5;
-    ctx.drawImage(bufferCanvas, offsetX, offsetY, w * scale, h * scale);
+    // おまけ：中心部を少し白く光らせるための重ねがけ（弱め）
+    ctx.globalCompositeOperation = "source-over"; // ここは通常合成で重ねる
+    ctx.globalAlpha = 0.3; // 薄く
+    ctx.filter = "blur(4px)"; // くっきりと
+    ctx.drawImage(bufferCanvas, 0, 0, w, h);
 
     // リセット
     ctx.globalAlpha = 1.0;
