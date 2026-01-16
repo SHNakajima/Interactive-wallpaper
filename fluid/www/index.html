@@ -15,10 +15,28 @@
         height: 100vh;
         display: block;
       }
+
+      /* ガラスの容器感 */
+      #vignette {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100vw;
+        height: 100vh;
+        /* 中心は透明、周りは黒いグラデーション */
+        background: radial-gradient(
+          circle,
+          rgba(0, 0, 0, 0) 40%,
+          rgba(0, 0, 0, 0.8) 100%
+        );
+        pointer-events: none; /* マウス操作を邪魔しない */
+        z-index: 10;
+      }
     </style>
   </head>
   <body>
     <canvas id="canvas"></canvas>
+    <div id="vignette"></div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

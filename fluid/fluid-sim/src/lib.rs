@@ -1,37 +1,30 @@
 use wasm_bindgen::prelude::*;
 
-// シミュレーションの定数（パラメータ）
-const ITER: usize = 4; // 精度（高いほど正確だが重い。4-10くらいが良い）
-const DIFFUSION: f32 = 0.001; // 拡散率（インクの広がりやすさ）
-const VISCOSITY: f32 = 0.0001; // 粘性（水のねばりけ）
+// シミュレーションの定数
+const ITER: usize = 4;
+const DIFFUSION: f32 = 0.001;
+const VISCOSITY: f32 = 0.0001;
 
 #[wasm_bindgen]
 pub struct FluidSimulation {
-    size: usize,        // グリッドの一辺のサイズ (N)
-    dt: f32,            // 1フレームの時間刻み
-    
-    // 現在の状態
-    s: Vec<f32>,        // Density (インクの濃さ)
-    vx: Vec<f32>,       // Velocity X (横方向の風)
-    vy: Vec<f32>,       // Velocity Y (縦方向の風)
-
-    // 1つ前の状態（計算用）
+    size: usize,
+    dt: f32,
+    s: Vec<f32>,
+    vx: Vec<f32>,
+    vy: Vec<f32>,
     s_prev: Vec<f32>,
     vx_prev: Vec<f32>,
     vy_prev: Vec<f32>,
-
-    // 描画用のバッファ (RGBA)
     buffer: Vec<u8>,
 }
 
 #[wasm_bindgen]
 impl FluidSimulation {
-    // コンストラクタ
     pub fn new(size: usize) -> FluidSimulation {
         let len = size * size;
         FluidSimulation {
             size,
-            dt: 0.1, // 時間の進み具合
+            dt: 0.1,
             s: vec![0.0; len],
             vx: vec![0.0; len],
             vy: vec![0.0; len],
@@ -42,8 +35,6 @@ impl FluidSimulation {
         }
     }
 
-    // JSからマウス操作を受け取る関数
-    // x, y: 座標, amount: インク量, amount_x/y: 風の強さ
     pub fn add_density(&mut self, x: usize, y: usize, amount: f32) {
         let index = self.ix(x, y);
         self.s[index] += amount;
@@ -55,106 +46,163 @@ impl FluidSimulation {
         self.vy[index] += amount_y;
     }
 
-    // 毎フレームの更新処理
-    pub fn update(&mut self) {
+    // ★修正ポイント: update関数はこれ1つだけにします（引数に time があるもの）
+    pub fn update(&mut self, time: f32) {
         let n = self.size;
-        
-        // 1. Velocity（速度場）の更新
+
         diffuse(1, &mut self.vx_prev, &self.vx, VISCOSITY, self.dt, n);
         diffuse(2, &mut self.vy_prev, &self.vy, VISCOSITY, self.dt, n);
-        
-        project(&mut self.vx_prev, &mut self.vy_prev, &mut self.vx, &mut self.vy, n);
-        
-        advect(1, &mut self.vx, &self.vx_prev, &self.vx_prev, &self.vy_prev, self.dt, n);
-        advect(2, &mut self.vy, &self.vy_prev, &self.vx_prev, &self.vy_prev, self.dt, n);
-        
-        project(&mut self.vx, &mut self.vy, &mut self.vx_prev, &mut self.vy_prev, n);
-
-        // 2. Density（インク）の更新
+        project(
+            &mut self.vx_prev,
+            &mut self.vy_prev,
+            &mut self.vx,
+            &mut self.vy,
+            n,
+        );
+        advect(
+            1,
+            &mut self.vx,
+            &self.vx_prev,
+            &self.vx_prev,
+            &self.vy_prev,
+            self.dt,
+            n,
+        );
+        advect(
+            2,
+            &mut self.vy,
+            &self.vy_prev,
+            &self.vx_prev,
+            &self.vy_prev,
+            self.dt,
+            n,
+        );
+        project(
+            &mut self.vx,
+            &mut self.vy,
+            &mut self.vx_prev,
+            &mut self.vy_prev,
+            n,
+        );
         diffuse(0, &mut self.s_prev, &self.s, DIFFUSION, self.dt, n);
         advect(0, &mut self.s, &self.s_prev, &self.vx, &self.vy, self.dt, n);
 
-        // 3. 描画データの作成 (Density -> RGBA)
-        self.render_buffer();
-        
-        // 少しずつインクと速度を減衰させる（放っておくと消えるように）
+        // 引数 time を渡して描画
+        self.render_buffer(time);
+
+        // 減衰処理
         for i in 0..self.s.len() {
-            self.s[i] *= 0.99;
-            self.vx[i] *= 0.99;
-            self.vy[i] *= 0.99;
+            self.s[i] *= 0.98;
+            self.vx[i] *= 0.98;
+            self.vy[i] *= 0.98;
         }
     }
-    
-    // 描画バッファへのポインタ
+
     pub fn image_ptr(&self) -> *const u8 {
         self.buffer.as_ptr()
     }
 
-    // Densityを色に変換してバッファに詰める
-    fn render_buffer(&mut self) {
+    // 引数 time を受け取る render_buffer
+    fn render_buffer(&mut self, time: f32) {
         for i in 0..(self.size * self.size) {
             let density = self.s[i];
-            
-            // --- 色の計算 ---
-            // 密度(density)に応じて、暗い青 -> 明るいシアン -> 白 に変化させる
-            let val = density;
 
-            // R: 少なめ（青みを強調）
-            let r = (val * 0.5).min(255.0) as u8;
-            // G: 少し緑を入れるとシアンっぽくなる
-            let g = (val * 1.2).min(255.0) as u8;
-            // B: 強めに入れる
-            let b = (val * 2.0).min(255.0) as u8;
+            // 閾値：薄すぎるゴミは描画しない
+            if density < 0.1 {
+                let idx = i * 4;
+                self.buffer[idx] = 0;
+                self.buffer[idx + 1] = 0;
+                self.buffer[idx + 2] = 0;
+                self.buffer[idx + 3] = 0;
+                continue;
+            }
 
-            // インデックス計算
+            // 色相(Hue): 「密度」＋「時間」で色を回す
+            let hue = ((time * 0.2) + (density * 0.005)) % 1.0;
+
+            // 明度(V): densityに応じて明るくするが、最大でも0.5（暗め）に抑える
+            let val = (density * 0.01).min(0.5);
+
+            let (r, g, b) = hsv_to_rgb(hue, 0.6, val);
+
+            // Alpha: 極限まで薄くする（加算合成用）
+            let alpha = (density * 2.0).min(30.0) as u8;
+
             let idx = i * 4;
             self.buffer[idx] = r;
             self.buffer[idx + 1] = g;
             self.buffer[idx + 2] = b;
-            self.buffer[idx + 3] = 255; // Alpha (常に不透明)
+            self.buffer[idx + 3] = alpha;
         }
     }
 
-    // 2次元座標(x,y)を1次元インデックスに変換
     fn ix(&self, x: usize, y: usize) -> usize {
-        // 範囲外アクセス防止
         let x = x.clamp(0, self.size - 1);
         let y = y.clamp(0, self.size - 1);
         x + y * self.size
     }
 }
 
-// --- 以下、物理計算のヘルパー関数（Stable Fluidsの中身） ---
-// ※ 複雑な数式ですが、「そういうもの」として扱ってOKです
+// --- ヘルパー関数 ---
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
+    let i = (h * 6.0).floor() as i32;
+    let f = h * 6.0 - i as f32;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+
+    let (r_f, g_f, b_f) = match i % 6 {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+
+    (
+        (r_f * 255.0) as u8,
+        (g_f * 255.0) as u8,
+        (b_f * 255.0) as u8,
+    )
+}
 
 fn set_bnd(b: usize, x: &mut [f32], n: usize) {
-    // 壁の境界条件を処理する（壁に当たると反射する等）
-    for i in 1..n-1 {
+    for i in 1..n - 1 {
         x[i + 0 * n] = if b == 2 { -x[i + 1 * n] } else { x[i + 1 * n] };
-        x[i + (n-1) * n] = if b == 2 { -x[i + (n-2) * n] } else { x[i + (n-2) * n] };
+        x[i + (n - 1) * n] = if b == 2 {
+            -x[i + (n - 2) * n]
+        } else {
+            x[i + (n - 2) * n]
+        };
     }
-    for j in 1..n-1 {
+    for j in 1..n - 1 {
         x[0 + j * n] = if b == 1 { -x[1 + j * n] } else { x[1 + j * n] };
-        x[(n-1) + j * n] = if b == 1 { -x[(n-2) + j * n] } else { x[(n-2) + j * n] };
+        x[(n - 1) + j * n] = if b == 1 {
+            -x[(n - 2) + j * n]
+        } else {
+            x[(n - 2) + j * n]
+        };
     }
-    
-    // 四隅の処理
+
     x[0 + 0 * n] = 0.5 * (x[1 + 0 * n] + x[0 + 1 * n]);
-    x[0 + (n-1) * n] = 0.5 * (x[1 + (n-1) * n] + x[0 + (n-2) * n]);
-    x[(n-1) + 0 * n] = 0.5 * (x[(n-2) + 0 * n] + x[(n-1) + 1 * n]);
-    x[(n-1) + (n-1) * n] = 0.5 * (x[(n-2) + (n-1) * n] + x[(n-1) + (n-2) * n]);
+    x[0 + (n - 1) * n] = 0.5 * (x[1 + (n - 1) * n] + x[0 + (n - 2) * n]);
+    x[(n - 1) + 0 * n] = 0.5 * (x[(n - 2) + 0 * n] + x[(n - 1) + 1 * n]);
+    x[(n - 1) + (n - 1) * n] = 0.5 * (x[(n - 2) + (n - 1) * n] + x[(n - 1) + (n - 2) * n]);
 }
 
 fn lin_solve(b: usize, x: &mut [f32], x0: &[f32], a: f32, c: f32, n: usize) {
     let c_recip = 1.0 / c;
     for _ in 0..ITER {
-        for j in 1..n-1 {
-            for i in 1..n-1 {
+        for j in 1..n - 1 {
+            for i in 1..n - 1 {
                 x[i + j * n] = (x0[i + j * n]
                     + a * (x[i + 1 + j * n]
                         + x[i - 1 + j * n]
                         + x[i + (j + 1) * n]
-                        + x[i + (j - 1) * n])) * c_recip;
+                        + x[i + (j - 1) * n]))
+                    * c_recip;
             }
         }
         set_bnd(b, x, n);
@@ -167,10 +215,11 @@ fn diffuse(b: usize, x: &mut [f32], x0: &[f32], diff: f32, dt: f32, n: usize) {
 }
 
 fn project(veloc_x: &mut [f32], veloc_y: &mut [f32], p: &mut [f32], div: &mut [f32], n: usize) {
-    for j in 1..n-1 {
-        for i in 1..n-1 {
-            div[i + j * n] = -0.5 * (veloc_x[i + 1 + j * n] - veloc_x[i - 1 + j * n]
-                + veloc_y[i + (j + 1) * n] - veloc_y[i + (j - 1) * n])
+    for j in 1..n - 1 {
+        for i in 1..n - 1 {
+            div[i + j * n] = -0.5
+                * (veloc_x[i + 1 + j * n] - veloc_x[i - 1 + j * n] + veloc_y[i + (j + 1) * n]
+                    - veloc_y[i + (j - 1) * n])
                 / n as f32;
             p[i + j * n] = 0.0;
         }
@@ -179,8 +228,8 @@ fn project(veloc_x: &mut [f32], veloc_y: &mut [f32], p: &mut [f32], div: &mut [f
     set_bnd(0, p, n);
     lin_solve(0, p, div, 1.0, 4.0, n);
 
-    for j in 1..n-1 {
-        for i in 1..n-1 {
+    for j in 1..n - 1 {
+        for i in 1..n - 1 {
             veloc_x[i + j * n] -= 0.5 * (p[i + 1 + j * n] - p[i - 1 + j * n]) * n as f32;
             veloc_y[i + j * n] -= 0.5 * (p[i + (j + 1) * n] - p[i + (j - 1) * n]) * n as f32;
         }
@@ -189,7 +238,15 @@ fn project(veloc_x: &mut [f32], veloc_y: &mut [f32], p: &mut [f32], div: &mut [f
     set_bnd(2, veloc_y, n);
 }
 
-fn advect(b: usize, d: &mut [f32], d0: &[f32], veloc_x: &[f32], veloc_y: &[f32], dt: f32, n: usize) {
+fn advect(
+    b: usize,
+    d: &mut [f32],
+    d0: &[f32],
+    veloc_x: &[f32],
+    veloc_y: &[f32],
+    dt: f32,
+    n: usize,
+) {
     let mut i0: f32;
     let mut i1: f32;
     let mut j0: f32;
@@ -205,18 +262,26 @@ fn advect(b: usize, d: &mut [f32], d0: &[f32], veloc_x: &[f32], veloc_y: &[f32],
 
     let n_float = n as f32;
 
-    for j in 1..n-1 {
-        for i in 1..n-1 {
+    for j in 1..n - 1 {
+        for i in 1..n - 1 {
             let mut x = i as f32 - dtx * veloc_x[i + j * n];
             let mut y = j as f32 - dty * veloc_y[i + j * n];
 
-            if x < 0.5 { x = 0.5; }
-            if x > n_float - 1.5 { x = n_float - 1.5; }
+            if x < 0.5 {
+                x = 0.5;
+            }
+            if x > n_float - 1.5 {
+                x = n_float - 1.5;
+            }
             i0 = x.floor();
             i1 = i0 + 1.0;
 
-            if y < 0.5 { y = 0.5; }
-            if y > n_float - 1.5 { y = n_float - 1.5; }
+            if y < 0.5 {
+                y = 0.5;
+            }
+            if y > n_float - 1.5 {
+                y = n_float - 1.5;
+            }
             j0 = y.floor();
             j1 = j0 + 1.0;
 
@@ -231,7 +296,7 @@ fn advect(b: usize, d: &mut [f32], d0: &[f32], veloc_x: &[f32], veloc_y: &[f32],
             let j1_u = j1 as usize;
 
             d[i + j * n] = s0 * (t0 * d0[i0_u + j0_u * n] + t1 * d0[i0_u + j1_u * n])
-                         + s1 * (t0 * d0[i1_u + j0_u * n] + t1 * d0[i1_u + j1_u * n]);
+                + s1 * (t0 * d0[i1_u + j0_u * n] + t1 * d0[i1_u + j1_u * n]);
         }
     }
     set_bnd(b, d, n);
